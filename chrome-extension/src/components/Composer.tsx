@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { splitSlashCommand, type SlashCommand } from "../../../shared/slash-commands";
+import { fetchSlashCommands } from "../api/slashCommands";
+import type { PmsEnvironment } from "../api/pmsEnvironment";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -39,6 +42,7 @@ const WAVEFORM_COMPRESSION = 0.45;
 type DictationStatus = "idle" | "preparing" | "recording" | "transcribing";
 
 interface ComposerProps {
+  environment?: PmsEnvironment;
   onSend?: (message: string) => void;
   busy?: boolean;
   disabled?: boolean;
@@ -82,6 +86,7 @@ function resizeTextarea(element: HTMLTextAreaElement) {
 }
 
 export default function Composer({
+  environment,
   onSend,
   busy = false,
   disabled = false,
@@ -92,6 +97,24 @@ export default function Composer({
 }: ComposerProps) {
   const [value, setValue] = useState("");
   const [dictationStatus, setDictationStatus] = useState<DictationStatus>("idle");
+  const [catalog, setCatalog] = useState<{
+    environment: PmsEnvironment;
+    commands: SlashCommand[] | null;
+    error?: string;
+  }>();
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [dismissedQuery, setDismissedQuery] = useState<string>();
+  const [highlighted, setHighlighted] = useState(0);
+  const menuId = useId();
+  const commands = catalog?.environment === environment ? catalog?.commands : undefined;
+  const query = /^\/[a-z0-9-]*$/i.test(value) ? value.slice(1).toLowerCase() : null;
+  const menuOpen = query !== null && dismissedQuery !== value && !busy && !disabled && dictationStatus === "idle";
+  const matches = query === null ? [] : (commands ?? []).filter(command => command.command.startsWith(query));
+  const activeIndex = Math.min(highlighted, Math.max(0, matches.length - 1));
+  const parsedCommand = splitSlashCommand(value);
+  const parameterHint = !menuOpen && parsedCommand && !parsedCommand.text
+    ? commands?.find(command => command.command === parsedCommand.command)?.parameter_hint
+    : undefined;
   const [dictationError, setDictationError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -107,6 +130,18 @@ export default function Composer({
   const waveformBarsRef = useRef<number[]>([]);
   const waveformEaseStartRef = useRef<number[]>([]);
   const lastSampleAtRef = useRef(0);
+
+  useEffect(() => {
+    if (!environment) return;
+    const controller = new AbortController();
+    fetchSlashCommands(environment, controller.signal).then(commands => {
+      if (!controller.signal.aborted) setCatalog({ environment, commands });
+    }).catch(error => {
+      if (!controller.signal.aborted) setCatalog({ environment, commands: null,
+        error: error instanceof Error ? error.message : "Could not load commands. Try again." });
+    });
+    return () => controller.abort();
+  }, [environment, catalogAttempt]);
 
   function stopWaveform() {
     if (waveformFrameRef.current !== null) {
@@ -165,6 +200,8 @@ export default function Composer({
       const selectionEnd = textarea.selectionEnd ?? textarea.value.length;
       textarea.setRangeText(event.key, selectionStart, selectionEnd, "end");
       setValue(textarea.value);
+      setDismissedQuery(undefined);
+      setHighlighted(0);
       resizeTextarea(textarea);
       textarea.focus();
     }
@@ -198,6 +235,8 @@ export default function Composer({
 
   function handleChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     setValue(e.target.value);
+    setDismissedQuery(undefined);
+    setHighlighted(0);
     resizeTextarea(e.target);
   }
 
@@ -208,6 +247,7 @@ export default function Composer({
     }
     if (dictationStatus !== "idle") return;
     const trimmed = value.trim();
+    if (trimmed === "/") return;
     // Empty input shows the voice icon — the same button opens voice mode.
     if (!trimmed) {
       onVoiceMode?.();
@@ -479,10 +519,35 @@ export default function Composer({
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (menuOpen) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissedQuery(value);
+        return;
+      }
+      if (matches.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setHighlighted((activeIndex + step + matches.length) % matches.length);
+        return;
+      }
+      if ((e.key === "Tab" && !e.shiftKey && matches.length) || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        const match = matches[e.key === "Tab" ? 0 : activeIndex];
+        if (match) selectCommand(match);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSend();
     }
+  }
+
+  function selectCommand(command: SlashCommand) {
+    setValue(`/${command.command} `);
+    textareaRef.current?.focus();
   }
 
   const canSend = value.trim().length > 0;
@@ -549,17 +614,53 @@ export default function Composer({
   }
 
   return (
-    <div className="composer">
-      <textarea
-        ref={textareaRef}
-        className="composer-textarea"
-        placeholder="Ask anything"
-        rows={1}
-        value={value}
-        onChange={handleChange}
-        onKeyDown={handleKeyDown}
-        disabled={disabled}
-      />
+    <div className="composer-with-commands">
+      {menuOpen && (matches.length > 0 ? (
+        <div className="composer-command-menu" role="listbox" id={menuId} aria-label="Slash commands">
+          {matches.map((command, index) => (
+            <button key={command.command} id={`${menuId}-${index}`} type="button" role="option"
+              tabIndex={-1} aria-selected={index === activeIndex}
+              onMouseDown={event => event.preventDefault()} onClick={() => selectCommand(command)}>
+              <strong>/{command.command}</strong>
+              <span>{command.description}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="composer-command-menu composer-command-hint" role="status">
+          {commands === undefined && environment ? "Loading commands…" : commands === null ? catalog?.error : "No matching commands."}
+          {commands === null && (
+            <button type="button" className="composer-command-retry" onClick={() => {
+              setCatalog(undefined);
+              setCatalogAttempt(attempt => attempt + 1);
+              textareaRef.current?.focus();
+            }}>Retry</button>
+          )}
+        </div>
+      ))}
+      <div className="composer">
+      <div className="composer-input">
+        {parameterHint && (
+          <div className="composer-input-hint" id={`${menuId}-hint`}>
+            <span className="composer-input-hint-prefix" aria-hidden="true">{value.endsWith(" ") ? value : `${value} `}</span>
+            {parameterHint}
+          </div>
+        )}
+        <textarea
+          ref={textareaRef}
+          className="composer-textarea"
+          placeholder="Ask anything"
+          rows={1}
+          value={value}
+          onChange={handleChange}
+          onKeyDown={handleKeyDown}
+          aria-describedby={parameterHint ? `${menuId}-hint` : undefined}
+          aria-controls={menuOpen && matches.length ? menuId : undefined}
+          aria-activedescendant={menuOpen && matches.length ? `${menuId}-${activeIndex}` : undefined}
+          aria-autocomplete="list"
+          disabled={disabled}
+        />
+      </div>
 
       <div className="composer-toolbar">
         <div className="composer-leading">
@@ -619,6 +720,7 @@ export default function Composer({
             )}
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

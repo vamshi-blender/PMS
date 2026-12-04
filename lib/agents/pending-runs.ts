@@ -47,6 +47,12 @@ export function getPendingRun(runId: string, toolCallId: string): PendingRun | u
   return pending?.toolCallId === toolCallId ? pending : undefined;
 }
 
+/** Do not repair a history while this process still owns a live handoff. */
+export function hasPendingConversationRun(conversationId: string): boolean {
+  removeExpiredRuns();
+  return [...pendingRuns.values()].some(run => run.conversationId === conversationId);
+}
+
 export function claimPendingRun(runId: string, toolCallId: string): string | undefined {
   const pending = getPendingRun(runId, toolCallId);
   if (!pending || pending.claimId) return undefined;

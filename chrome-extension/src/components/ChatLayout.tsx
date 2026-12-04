@@ -1018,6 +1018,7 @@ export default function ChatLayout({ ctx, environment, onEnvironmentChange }: Ch
             <div className="chat-composer-dock" ref={composerDockRef}>
               <div className="chat-composer-area">
                 <Composer
+                  environment={environment}
                   onSend={handleSend}
                   busy={busy}
                   disabled={!hydrated || hasPendingApproval}
@@ -1034,6 +1035,7 @@ export default function ChatLayout({ ctx, environment, onEnvironmentChange }: Ch
             <div className="chat-composer-area">
               {userName && <Greeting userName={userName} />}
               <Composer
+                environment={environment}
                 onSend={handleSend}
                 busy={busy}
                 disabled={!hydrated || hasPendingApproval}

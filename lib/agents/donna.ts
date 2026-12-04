@@ -34,6 +34,7 @@ export interface DonnaRunContext {
   conversationId?: string;
   skillCatalog?: SkillSummary[];
   loadedSkills?: Skill[];
+  selectedSlashCommand?: string;
 }
 
 // Every tool that needsApproval must include these fields in its parameters.

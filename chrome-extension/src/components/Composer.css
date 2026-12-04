@@ -9,6 +9,94 @@
   box-sizing: border-box;
 }
 
+.composer-with-commands { position: relative; width: 100%; }
+
+.composer-command-menu {
+  position: absolute;
+  z-index: 5;
+  inset-inline-start: 0;
+  bottom: calc(100% + var(--space-2));
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 100%;
+  max-height: min(240px, 40vh);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  background: var(--surface-composer);
+  border: 1px solid var(--border-divider);
+  border-radius: 20px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+}
+
+.composer-command-menu button {
+  display: grid;
+  flex-shrink: 0;
+  gap: 3px;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-command-menu button[aria-selected="true"], .composer-command-menu button:hover {
+  background: color-mix(in srgb, var(--text-primary) 12%, var(--surface-composer));
+}
+
+.composer-command-menu button strong {
+  font-weight: var(--font-weight-semibold);
+}
+
+.composer-command-menu button strong,
+.composer-command-menu button span {
+  overflow-wrap: anywhere;
+}
+
+.composer-command-menu button span, .composer-command-hint {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.composer-command-hint { padding: var(--space-2); }
+
+.composer-command-menu .composer-command-retry {
+  align-self: start;
+  margin-top: var(--space-1);
+  text-decoration: underline;
+}
+
+.composer-input { display: grid; }
+
+.composer-input > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+  align-self: start;
+}
+
+.composer-textarea,
+.composer-input-hint {
+  padding: 2px;
+  font-family: var(--font-sans);
+  font-size: var(--text-base-size);
+  line-height: var(--text-composer-line);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.composer-input-hint {
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.composer-input-hint-prefix { visibility: hidden; }
+
 .composer-textarea {
   width: 100%;
   background: transparent;
@@ -16,9 +104,6 @@
   outline: none;
   resize: none;
   color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: var(--text-base-size);
-  line-height: var(--text-composer-line);
   max-height: 200px;
   overflow-y: auto;
   box-sizing: border-box;

@@ -5,6 +5,8 @@ import { callerOwnsScope, requireCaller, scopeForbidden } from "@/lib/http/auth"
 import { streamDonnaRun } from "@/lib/agents/stream-run";
 import { pmsScopeSchema } from "@/shared/pms-scope";
 import { pmsUserProfileSchema } from "@/shared/pms-user-profile";
+import { splitSlashCommand } from "@/shared/slash-commands";
+import { readSkill, skillDatabase, type Skill } from "@/lib/skills/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -70,6 +72,20 @@ export async function POST(request: Request) {
   let conversationId = parsed.data.conversationId;
   const scope = parsed.data.scope;
   if (!callerOwnsScope(caller, scope)) return scopeForbidden(origin);
+  const command = splitSlashCommand(parsed.data.message);
+  let skill: Skill | undefined;
+  if (command) {
+    try {
+      const { data, error } = await skillDatabase().from("slash_commands").select("skill_key")
+        .eq("environment", scope.environment).eq("command", command.command).eq("enabled", true)
+        .abortSignal(request.signal).maybeSingle();
+      if (error) throw error;
+      skill = (data && await readSkill(scope, data.skill_key)) || undefined;
+      if (!skill) return Response.json({ error: `/${command.command} is unavailable in this environment.` }, { status: 404, headers: corsHeaders(origin) });
+    } catch {
+      return Response.json({ error: "Could not load the slash command. Please try again." }, { status: 503, headers: corsHeaders(origin) });
+    }
+  }
   const metadata = { pms_environment: scope.environment, pms_user: scope.userId, pms_organization: scope.organizationId };
   if (conversationId) {
     try {
@@ -104,11 +120,14 @@ export async function POST(request: Request) {
   }
 
   const stream = streamDonnaRun({
-    input: parsed.data.message,
+    input: command && skill ? command.text || `Use /${command.command}.` : parsed.data.message,
     conversationId,
     signal: request.signal,
     // Profile is a display-context snapshot, never authorization evidence.
-    context: { clientToolResults: {}, scope, userProfile: parsed.data.userProfile ?? undefined },
+    context: {
+      clientToolResults: {}, scope, userProfile: parsed.data.userProfile ?? undefined,
+      ...(command && skill ? { selectedSlashCommand: command.command, loadedSkills: [skill] } : {}),
+    },
   });
 
   return new Response(stream, {

@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { PmsScope } from "../../shared/pms-scope";
+import { retryingFetch } from "../http/retrying-fetch.mjs";
 
 export type SkillOwner = Pick<PmsScope, "environment" | "organizationId" | "userId">;
 export interface SkillSummary {
@@ -24,13 +25,18 @@ export function skillsConfigured(): boolean {
   return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
-function database(): SupabaseClient {
+export function skillDatabase(): SupabaseClient {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) throw new Error("Skills are not configured.");
   return globalThis.__donnaSkillStore ??= createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(10_000) }) },
+    global: { fetch: (input, init) => {
+      const timeout = AbortSignal.timeout(10_000);
+      const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+      return retryingFetch(input, { ...init, signal });
+    } },
   });
 }
 
@@ -46,7 +52,7 @@ export async function loadSkillCatalog(owner: SkillOwner): Promise<SkillSummary[
   const rows: SkillSummary[] = [];
   // Read every page: catalog discovery must not silently omit skills.
   for (let offset = 0; ; offset += 100) {
-    const { data, error } = await database().from("procedural_memories").select(SUMMARY_COLUMNS)
+    const { data, error } = await skillDatabase().from("procedural_memories").select(SUMMARY_COLUMNS)
       .eq("environment", owner.environment).eq("organization_id", owner.organizationId)
       .eq("status", "approved").neq("proposed_action", "delete")
       .order("skill_key").range(offset, offset + 99);
@@ -57,7 +63,7 @@ export async function loadSkillCatalog(owner: SkillOwner): Promise<SkillSummary[
 }
 
 export async function readSkill(owner: SkillOwner, skill: string): Promise<Skill | null> {
-  const { data, error } = await database().from("procedural_memories")
+  const { data, error } = await skillDatabase().from("procedural_memories")
     .select(`${SUMMARY_COLUMNS},instructions`)
     .eq("environment", owner.environment).eq("organization_id", owner.organizationId)
     .eq("skill_key", skill).eq("status", "approved").neq("proposed_action", "delete").maybeSingle();
@@ -70,7 +76,7 @@ export async function proposeSkill(
   owner: SkillOwner, action: SkillChange, skill: string, expectedVersion: number | null,
   draft: SkillDraft | null, conversationId?: string,
 ): Promise<{ id: number; version: number }> {
-  const client = database();
+  const client = skillDatabase();
   const { data: current, error: readError } = await client.from("procedural_memories")
     .select("id,version,proposed_action,name,description,when_to_use,instructions")
     .eq("environment", owner.environment).eq("organization_id", owner.organizationId)

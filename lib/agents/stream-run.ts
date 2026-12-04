@@ -10,6 +10,7 @@ import {
 import { donnaAgent, type DonnaRunContext } from "./donna";
 import { donnaPromptInput } from "./context-usage";
 import { savePendingRun } from "./pending-runs";
+import { missingToolOutputCall, recoverMissingToolOutputs } from "./conversation-recovery";
 import { toolArgumentsHash } from "../../shared/pms-scope";
 import {
   CONFIRM_LABELS,
@@ -40,6 +41,7 @@ interface StreamDonnaRunOptions {
   conversationId: string;
   signal: AbortSignal;
   context?: DonnaRunContext;
+  allowConversationRecovery?: boolean;
 }
 
 interface TextSegment {
@@ -191,6 +193,10 @@ function approvalPresentation(args: Record<string, unknown>): {
 }
 
 function publicError(error: unknown): ChatStreamEvent {
+  if (missingToolOutputCall(error)) {
+    return { type: "response.error", code: "interrupted_tool",
+      message: "An earlier tool request was interrupted. Send a new message to recover this chat. Check PMS before repeating an action whose result is unknown." };
+  }
   if (error instanceof Error && error.name === "AbortError") {
     return {
       type: "response.error",
@@ -211,6 +217,7 @@ export function streamDonnaRun({
   conversationId,
   signal,
   context = { clientToolResults: {} },
+  allowConversationRecovery = true,
 }: StreamDonnaRunOptions): ReadableStream<Uint8Array> {
   const abortController = new AbortController();
   let cancelled = false;
@@ -232,6 +239,7 @@ export function streamDonnaRun({
       });
 
       let completed: Promise<void> | undefined;
+      let receivedModelOutput = false;
       try {
         abortController.signal.throwIfAborted();
         const isResumedRun = input instanceof RunState;
@@ -268,6 +276,7 @@ export function streamDonnaRun({
         let contextTokens: number | undefined;
 
         for await (const event of result) {
+          if (event.type === "raw_model_stream_event" || event.type === "run_item_stream_event") receivedModelOutput = true;
           if (isOpenAIResponsesRawModelStreamEvent(event)) {
             const modelEvent = event.data.event;
 
@@ -419,6 +428,29 @@ export function streamDonnaRun({
           ...(contextTokens === undefined ? {} : { contextTokens }),
         });
       } catch (error) {
+        const missingCall = missingToolOutputCall(error);
+        // Only retry a new text turn rejected before model/tool work began.
+        // Never replay a resumed approval or a partially executed run.
+        if (!abortController.signal.aborted && allowConversationRecovery && typeof input === "string" &&
+            !receivedModelOutput && missingCall && context.scope) {
+          try {
+            await completed?.catch(() => {});
+            if (await recoverMissingToolOutputs(conversationId, missingCall, context.scope, abortController.signal)) {
+              const reader = streamDonnaRun({ input, conversationId, context, signal: abortController.signal,
+                allowConversationRecovery: false }).getReader();
+              try {
+                while (true) {
+                  const next = await reader.read();
+                  if (next.done) break;
+                  if (!cancelled && !abortController.signal.aborted) controller.enqueue(next.value);
+                }
+              } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+              return;
+            }
+          } catch (recoveryError) {
+            console.error("Conversation tool-result recovery failed", recoveryError);
+          }
+        }
         if (!abortController.signal.aborted) {
           console.error("Donna agent run failed", error);
           send(publicError(error));
